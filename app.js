@@ -364,6 +364,8 @@ const defaultState = {
     commitCount: 0,
     branches: ["main"],
     branch: "main",
+    featureCommitCount: 0,
+    mergedFeatureCommitCount: 0,
     merged: false,
     pushed: false,
     logs: [
@@ -382,11 +384,20 @@ function loadState() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
     if (!saved) return structuredClone(defaultState);
+    const lab = { ...structuredClone(defaultState.lab), ...(saved.lab || {}) };
+    if (!Number.isInteger(saved.lab?.featureCommitCount)) {
+      lab.featureCommitCount = Array.isArray(lab.logs)
+        ? lab.logs.filter((entry) => entry?.kind === "success" && entry.text?.startsWith("[feature/petal ")).length
+        : 0;
+    }
+    if (!Number.isInteger(saved.lab?.mergedFeatureCommitCount)) {
+      lab.mergedFeatureCommitCount = lab.merged ? lab.featureCommitCount : 0;
+    }
     return {
       ...structuredClone(defaultState),
       ...saved,
       profile: { ...defaultState.profile, ...(saved.profile || {}) },
-      lab: { ...structuredClone(defaultState.lab), ...(saved.lab || {}) }
+      lab
     };
   } catch {
     return structuredClone(defaultState);
@@ -998,7 +1009,6 @@ function executeLab(action) {
     if (!lab.initialized) labError("Initialize a repository first with git init.");
     else {
       lab.fileChanged = true;
-      lab.staged = false;
       logLab("success", "README.md now has an unstaged change.");
     }
   }
@@ -1008,8 +1018,8 @@ function executeLab(action) {
     else {
       logLab("info", `On branch ${lab.branch}`);
       if (lab.staged) logLab("success", "Changes to be committed: modified: README.md");
-      else if (lab.fileChanged) logLab("info", "Changes not staged for commit: modified: README.md");
-      else logLab("success", "nothing to commit, working tree clean");
+      if (lab.fileChanged) logLab("info", "Changes not staged for commit: modified: README.md");
+      if (!lab.staged && !lab.fileChanged) logLab("success", "nothing to commit, working tree clean");
     }
   }
 
@@ -1018,6 +1028,7 @@ function executeLab(action) {
     else if (!lab.fileChanged) labError("Make a change to README.md before staging it.");
     else {
       lab.staged = true;
+      lab.fileChanged = false;
       logLab("success", "README.md moved into the staging area.");
     }
   }
@@ -1027,7 +1038,8 @@ function executeLab(action) {
     else if (!lab.staged) labError("Stage README.md with git add before committing.");
     else {
       lab.commitCount += 1;
-      lab.fileChanged = false;
+      if (lab.branch === "feature/petal") lab.featureCommitCount += 1;
+      lab.pushed = false;
       lab.staged = false;
       logLab("success", `[${lab.branch} ${String(lab.commitCount).padStart(4, "0")}abc] Add a tiny petal guide`);
     }
@@ -1055,17 +1067,19 @@ function executeLab(action) {
   if (action === "merge") {
     if (!lab.branches.includes("feature/petal")) labError("Create and commit on feature/petal first.");
     else if (lab.branch !== "main") labError("Switch back to main before merging feature/petal.");
-    else if (lab.commitCount < 2) labError("Add and commit a change on feature/petal before merging.");
-    else if (lab.merged) labError("feature/petal has already been merged.");
+    else if (lab.featureCommitCount === 0) labError("Add and commit a change on feature/petal before merging.");
+    else if (lab.featureCommitCount === lab.mergedFeatureCommitCount) labError("feature/petal has already been merged.");
     else {
       lab.merged = true;
+      lab.mergedFeatureCommitCount = lab.featureCommitCount;
       logLab("success", "Fast-forward merge complete. README.md updated.");
     }
   }
 
   if (action === "push") {
     if (!lab.initialized || lab.commitCount === 0) labError("Create a commit before pushing.");
-    else if (!lab.merged) labError("Merge your feature branch into main before pushing this guided workflow.");
+    else if (lab.branch !== "main") labError("Switch back to main before pushing this guided workflow.");
+    else if (!lab.merged || lab.featureCommitCount > lab.mergedFeatureCommitCount) labError("Merge your feature branch into main before pushing this guided workflow.");
     else {
       lab.pushed = true;
       logLab("success", "Branch 'main' set up to track 'origin/main'.");
@@ -1188,6 +1202,7 @@ document.addEventListener("click", (event) => {
   }
 
   if (event.target.closest(".search-trigger")) openPalette();
+  if (event.target.closest(".palette-result")) closePalette();
 
   if (event.target.classList.contains("command-palette")) closePalette();
 
@@ -1229,7 +1244,7 @@ document.addEventListener("submit", (event) => {
   event.preventDefault();
   const data = new FormData(event.target);
   state.profile = {
-    name: String(data.get("name") || "New contributor").trim(),
+    name: String(data.get("name") || "").trim() || "New contributor",
     bio: String(data.get("bio") || "").trim(),
     goal: String(data.get("goal") || "").trim()
   };
